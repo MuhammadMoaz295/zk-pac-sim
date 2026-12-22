@@ -5,10 +5,7 @@ from node.pbft_node import PBFTNode
 
 
 async def _start_cluster(
-    total_nodes: int = 4,
-    base_delay_ms: float = 20.0,
-    jitter_ms: float = 5.0,
-) -> tuple[AsyncNetwork, list[PBFTNode], list[asyncio.Task]]:
+    total_nodes: int = 4, base_delay_ms: float = 20.0, jitter_ms: float = 5.0,) -> tuple[AsyncNetwork, list[PBFTNode], list[asyncio.Task]]:
     network = AsyncNetwork(base_delay_ms=base_delay_ms, jitter_ms=jitter_ms)
     nodes = [
         PBFTNode(node_id=i, total_nodes=total_nodes, network=network)
