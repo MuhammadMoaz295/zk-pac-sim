@@ -1,15 +1,23 @@
 import asyncio
 import time
 
+from node.crypto_provider import CryptoProvider
 from node.messages import Block, MessageType, PBFTMessage
 from node.network import AsyncNetwork
 
 class PBFTNode:
     def __init__(
-        self, node_id: int, total_nodes: int, network: AsyncNetwork) -> None:
+        self,
+        node_id: int,
+        total_nodes: int,
+        network: AsyncNetwork,
+        crypto: CryptoProvider | None = None) -> None:
         self.node_id = node_id
         self.total_nodes = total_nodes
         self.network = network
+        self.crypto = crypto
+        if self.crypto is not None:
+            self.crypto.register_node(node_id)
 
         # Fault tolerance math: n = 3f + 1, quorum = 2f + 1
         self.f = (total_nodes - 1) // 3
@@ -29,11 +37,28 @@ class PBFTNode:
         self.committed_slots: set[tuple[int, int]] = set()
         self.committed_at: dict[int, float] = {}
 
+        self.signed_pre_prepares: dict[tuple[int, int], PBFTMessage] = {}
+        self.equivocation_evidence: list[tuple[PBFTMessage, PBFTMessage]] = []
+        self.rejected_forgeries: int = 0
+        self.rejected_equivocations: int = 0
+
     def primary_id(self) -> int:
         return self.view % self.total_nodes
 
     def rotate_view(self) -> None:
         self.view += 1
+
+    def _sign_msg(self, msg: PBFTMessage) -> PBFTMessage:
+        if self.crypto is not None:
+            msg.signature = self.crypto.sign(self.node_id, msg.signing_bytes())
+        return msg
+
+    def _verify_msg(self, msg: PBFTMessage) -> bool:
+        if self.crypto is None:
+            return True
+        return self.crypto.verify(
+            msg.sender_id, msg.signing_bytes(), msg.signature
+        )
 
     async def propose(self, transactions: list[dict]) -> Block | None:
         if self.node_id != self.primary_id():
@@ -63,10 +88,60 @@ class PBFTNode:
         print(
             f"[Node {self.node_id}] PROPOSE seq={seq} digest={msg.digest[:8]}..."
         )
+        msg = self._sign_msg(msg)
         await self.network.broadcast(msg)
         return block
 
+    async def propose_equivocation(
+        self,
+        txs_a: list[dict],
+        txs_b: list[dict],
+        group_a: list[int],
+        group_b: list[int],) -> tuple[Block, Block]:
+        # Simulates a Byzantine primary signing two conflicting blocks for one slot
+        previous_hash = self.ledger[-1].digest() if self.ledger else "0" * 64
+        seq = self.next_seq
+        self.next_seq += 1
+
+        block_a = Block(
+            height=seq, previous_hash=previous_hash, transactions=txs_a
+        )
+        block_b = Block(
+            height=seq, previous_hash=previous_hash, transactions=txs_b
+        )
+
+        msg_a = self._sign_msg(
+            PBFTMessage(
+                msg_type=MessageType.PRE_PREPARE,
+                view=self.view,
+                seq=seq,
+                digest=block_a.digest(),
+                sender_id=self.node_id,
+                payload=block_a,
+            )
+        )
+        msg_b = self._sign_msg(
+            PBFTMessage(
+                msg_type=MessageType.PRE_PREPARE,
+                view=self.view,
+                seq=seq,
+                digest=block_b.digest(),
+                sender_id=self.node_id,
+                payload=block_b,
+            )
+        )
+
+        for target in group_a:
+            await self.network.send(target, msg_a)
+        for target in group_b:
+            await self.network.send(target, msg_b)
+
+        return block_a, block_b
+
     async def on_pre_prepare(self, msg: PBFTMessage) -> None:
+        if not self._verify_msg(msg):
+            self.rejected_forgeries += 1
+            return
         if msg.view != self.view:
             return
         if msg.sender_id != self.primary_id():
@@ -78,23 +153,37 @@ class PBFTNode:
 
         slot = (msg.view, msg.seq)
         if slot in self.pre_prepared:
-            # Already accepted a digest for this (view, seq) — ignore conflicts
+            if self.pre_prepared[slot] != msg.digest:
+                self.rejected_equivocations += 1
+                first_msg = self.signed_pre_prepares.get(slot)
+                if first_msg is not None:
+                    self.equivocation_evidence.append((first_msg, msg))
+                print(
+                    f"[Node {self.node_id}] EQUIVOCATION DETECTED "
+                    f"view={msg.view} seq={msg.seq} primary={msg.sender_id}"
+                )
             return
 
         self.pre_prepared[slot] = msg.digest
+        self.signed_pre_prepares[slot] = msg
         self.blocks[msg.digest] = msg.payload
 
-        prepare_msg = PBFTMessage(
-            msg_type=MessageType.PREPARE,
-            view=msg.view,
-            seq=msg.seq,
-            digest=msg.digest,
-            sender_id=self.node_id,
+        prepare_msg = self._sign_msg(
+            PBFTMessage(
+                msg_type=MessageType.PREPARE,
+                view=msg.view,
+                seq=msg.seq,
+                digest=msg.digest,
+                sender_id=self.node_id,
+            )
         )
         await self.network.broadcast(prepare_msg)
         await self._maybe_prepare(msg.view, msg.seq, msg.digest)
 
     async def on_prepare(self, msg: PBFTMessage) -> None:
+        if not self._verify_msg(msg):
+            self.rejected_forgeries += 1
+            return
         if msg.view != self.view:
             return
         key = (msg.view, msg.seq, msg.digest)
@@ -119,10 +208,14 @@ class PBFTNode:
             digest=digest,
             sender_id=self.node_id,
         )
+        commit_msg = self._sign_msg(commit_msg)
         await self.network.broadcast(commit_msg)
         await self._maybe_commit(view, seq, digest)
 
     async def on_commit(self, msg: PBFTMessage) -> None:
+        if not self._verify_msg(msg):
+            self.rejected_forgeries += 1
+            return
         if msg.view != self.view:
             return
         key = (msg.view, msg.seq, msg.digest)
@@ -199,5 +292,25 @@ if __name__ == "__main__":
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+
+        # Test 3: Authenticated SM2/SM3 consensus
+        sm2_net = AsyncNetwork(base_delay_ms=10.0, jitter_ms=2.0)
+        cp = CryptoProvider("sm2_sm3")
+        sm2_nodes = [
+            PBFTNode(node_id=i, total_nodes=4, network=sm2_net, crypto=cp)
+            for i in range(4)
+        ]
+        sm2_tasks = [asyncio.create_task(n.run()) for n in sm2_nodes]
+        await sm2_nodes[0].propose(
+            [{"from": "Moaz", "to": "Ahsan", "amount": 10}]
+        )
+        sm2_ok = await asyncio.gather(
+            *(n.wait_for_commit(1, timeout_s=2.0) for n in sm2_nodes)
+        )
+        print(f"\nSM2/SM3 committed: {sm2_ok}")
+
+        for task in sm2_tasks:
+            task.cancel()
+        await asyncio.gather(*sm2_tasks, return_exceptions=True)
 
     asyncio.run(main())

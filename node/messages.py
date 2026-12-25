@@ -34,6 +34,16 @@ class PBFTMessage:
     payload: Block | None = None
     signature: str = ""
 
+    def signing_bytes(self) -> bytes:
+        data = {
+            "msg_type": self.msg_type.value,
+            "view": self.view,
+            "seq": self.seq,
+            "digest": self.digest,
+            "sender_id": self.sender_id,
+        }
+        return json.dumps(data, sort_keys=True).encode("utf-8")
+
 if __name__ == "__main__":
     sample_tx = [{"from": "Moaz", "to": "Ahsan", "amount": 10}]
     block = Block(height = 1, previous_hash = "0" * 64, transactions = sample_tx)
