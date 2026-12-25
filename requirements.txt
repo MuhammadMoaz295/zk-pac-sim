@@ -1,1 +1,4 @@
-pytest and matplotlib
+pytest
+matplotlib
+cryptography
+snowland-smx
