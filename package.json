@@ -1,0 +1,28 @@
+{
+  "name": "zk-pac-sim",
+  "version": "1.0.0",
+  "description": "Zero-Knowledge Policy-Auditable BFT Consensus Prototype",
+  "main": "index.js",
+  "directories": {
+    "test": "tests"
+  },
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/MuhammadMoaz295/zk-pak-sim.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/MuhammadMoaz295/zk-pak-sim/issues"
+  },
+  "homepage": "https://github.com/MuhammadMoaz295/zk-pak-sim#readme",
+  "dependencies": {
+    "circomlib": "^2.0.5",
+    "snarkjs": "^0.8.1"
+  }
+}
