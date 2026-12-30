@@ -1,175 +1,129 @@
-# ZK-PAC: Zero-Knowledge Policy-Auditable Consensus (`zk-pac-sim`)
+# zk-pac-sim
 
-![Python](https://img.shields.io/badge/Python-3.12%2B-blue)
-![Circom](https://img.shields.io/badge/ZK-Circom%202%20%7C%20Groth16-2D6A4F)
-![Crypto](https://img.shields.io/badge/Crypto-ECDSA%2FSHA--256%20%7C%20SM2%2FSM3-B5651D)
-![Tests](https://img.shields.io/badge/pytest-24%20passing-brightgreen)
-![License](https://img.shields.io/badge/License-MIT-lightgrey)
+`zk-pac-sim` is a local Python and Circom 2 simulator for **Zero-Knowledge Policy-Auditable Consensus (ZK-PAC)**. It integrates Groth16 transaction compliance proofs, pluggable cryptographic suites (`ECDSA/SHA-256` and Chinese `SM2/SM3`), and `(2, 3)` Shamir threshold audit envelopes into an asynchronous PBFT consensus engine.
 
-**ZK-PAC** embeds pluggable **Groth16 zero-knowledge compliance circuits**, **cryptographic agility** (`ECDSA/SHA-256` and Chinese national standards `SM2/SM3`), and **$(t, k)$ threshold selective disclosure** directly into an asynchronous **PBFT** consensus engine.
+The prototype tests whether deterministic transaction policies (balance sufficiency, positive transfer amount, and zero interest fee) can be enforced at the consensus layer without exposing transaction metadata on-chain and without giving any single auditor unilateral decryption power.
 
-This research prototype demonstrates how open and hybrid permissioned blockchains can enforce deterministic compliance rules (balance sufficiency, positive transfer amounts, and zero-interest constraints) at the consensus layer **without leaking private commercial data on-chain** and **without granting any single authority unilateral surveillance power**.
+![ZK-PAC Architecture](docs/architecture.png)
 
-![ZK-PAC System Architecture](docs/architecture.png)
+## Components
 
----
+- **PBFT engine (`node/pbft_node.py`, `node/network.py`, `node/messages.py`)**: Asynchronous `PRE_PREPARE -> PREPARE -> COMMIT` state machine (`n = 3f + 1`, `quorum = 2f + 1`) over a simulated WAN with configurable delay, jitter, and node crash injection. Replicas store conflicting signed `PRE_PREPARE` messages as equivocation evidence.
+- **Cryptographic agility (`node/crypto_provider.py`)**: Swappable signing and hashing backend supporting `ECDSA (SECP256R1) / SHA-256` (via `cryptography`) and `SM2 / SM3` (via `snowland-smx`) without modifying consensus logic.
+- **ZK policy circuit (`circuits/policy_check.circom`, `node/zk_verifier.py`)**: Circom 2 Groth16 circuit enforcing 64-bit range checks (`Num2Bits(64)`), `balance >= amount`, `amount >= 1`, and `interest_fee === 0`. Outputs a `Poseidon(4)` commitment bound to a public 248-bit `audit_tag`.
+- **Threshold audit (`audit/threshold_audit.py`)**: Encrypts private transaction records using AES-256-GCM and splits the ephemeral key across 3 auditors with `(2, 3)` Shamir Secret Sharing over the Mersenne prime $P = 2^{521} - 1$. The public `audit_tag` equals the first 31 bytes of `SHA-256(nonce || ciphertext)`, preventing an attacker from pairing a valid proof with a different encrypted payload.
+- **Validation order**: `PBFTNode.on_pre_prepare()` verifies the primary's signature and checks for slot equivocation *before* checking Poseidon commitment replays, `audit_tag` binding, and invoking `snarkjs` verification in a worker thread.
 
-## Core Architecture & Features
-
-- **Asynchronous PBFT Engine (`n = 3f + 1`, `quorum = 2f + 1`):** Implements full `PRE_PREPARE -> PREPARE -> COMMIT` consensus with simulated WAN latency/jitter, crash-fault injection (`offline_nodes`), and non-repudiable **equivocation fraud proofs** stored whenever a Byzantine primary signs conflicting proposals for the same `(view, seq)`.
-- **Cryptographic Agility (`node/crypto_provider.py`):** Runtime-swappable signature and hashing backend supporting both international **ECDSA (SECP256R1) / SHA-256** and China's **SM2 / SM3** ShangMi national standards with zero consensus-layer code changes.
-- **Groth16 Zero-Knowledge Policy Circuit (`circuits/policy_check.circom`):** Circom 2 arithmetic circuit enforcing 64-bit finite-field range checks (`Num2Bits(64)`), `balance >= amount`, `amount >= 1`, `interest_fee === 0`, and a `Poseidon(4)` commitment cryptographically bound to a 248-bit public `audit_tag`.
-- **Threshold `(2, 3)` Audit Envelope (`audit/threshold_audit.py`):** Pure-Python Shamir Secret Sharing over Mersenne prime $P = 2^{521} - 1$ paired with **AES-256-GCM** authenticated encryption (`audit_tag = SHA-256(nonce || ciphertext)[:31]`). Any single auditor is information-theoretically blocked; any 2 of 3 auditors recover the exact transaction metadata during disputes.
-- **Defense-in-Depth Validation Ordering (`node/pbft_node.py`):** Signature verification and equivocation detection execute *before* spawning `snarkjs` Groth16 verification, protecting validators against signature-forgery CPU DoS, proof tampering, audit-envelope swapping, plaintext bypass, and Poseidon commitment replay.
-
----
-
-## Security Properties & Automated Test Suite (24 Tests)
-
-| Test Module | Tests | Verified Properties |
-|---|---:|---|
-| `tests/test_pbft_day1.py` | 3 | Normal 4-node finality across chained blocks, `f = 1` crash tolerance, and 2-fault safety without forking |
-| `tests/test_crypto_day2.py` | 5 | Authenticated PBFT under both `ECDSA/SHA-256` and `SM2/SM3`, forgery rejection, split-vote safety, and verifiable equivocation fraud proofs |
-| `tests/test_zk_day3.py` | 5 | Compliant Groth16 proofs (including `balance == amount` boundary), insufficient balance, zero amount, non-zero interest fee, and tampered `audit_tag` rejection |
-| `tests/test_audit_day4.py` | 6 | All 2-of-3 and 3-of-3 Shamir reconstructions, single-auditor failure, duplicate/corrupted share rejection, AES-GCM ciphertext tampering, and end-to-end binding with `ZKPolicyVerifier` |
-| `tests/test_attacks.py` | 5 | End-to-end ZK-PAC finality + selective disclosure, plus 4 adversarial consensus attacks: forged Groth16 proof, swapped audit envelope, plaintext bypass + commitment replay, and forged-signature DoS guard |
-
----
-
-## Repository Structure
+## Repository Layout
 
 ```text
 zk-pac-sim/
 ├── audit/
-│   ├── __init__.py
-│   └── threshold_audit.py       # Pure-Python (2, 3) Shamir + AES-256-GCM audit envelope
+│   └── threshold_audit.py        # (2, 3) Shamir secret sharing + AES-256-GCM envelope
 ├── benchmarks/
-│   ├── __init__.py
-│   ├── run_benchmarks.py        # Cluster scaling (n = 4..16) & component microbenchmarks
-│   ├── plot_results.py          # 300-DPI Matplotlib chart exporter
-│   └── results.json             # Raw warmed-up benchmark measurements
+│   ├── run_benchmarks.py         # Scaling (n = 4..16) and primitive microbenchmarks
+│   ├── plot_results.py           # Matplotlib figure generator
+│   └── results.json              # Raw measurements
 ├── circuits/
-│   ├── policy_check.circom      # Circom 2 Groth16 compliance circuit
-│   └── setup_zk.ps1             # Local Powers of Tau & proving/verification key setup
+│   ├── policy_check.circom       # Groth16 compliance circuit
+│   └── setup_zk.ps1              # Local Powers of Tau and key generation script
 ├── docs/
-│   ├── generate_architecture.py # Reproducible architecture diagram generator
-│   ├── architecture.png         # System architecture diagram
-│   ├── latency_scaling.png      # Finality latency & O(n^2) message scaling
-│   └── crypto_zk_breakdown.png  # Per-tx ZK/audit & ECDSA vs. SM2 breakdown
+│   ├── generate_architecture.py  # Architecture diagram script
+│   ├── architecture.png
+│   ├── crypto_zk_breakdown.png
+│   └── latency_scaling.png
 ├── node/
-│   ├── crypto_provider.py       # Pluggable ECDSA/SHA-256 and SM2/SM3 provider
-│   ├── messages.py              # Deterministic Block digest & PBFTMessage signing bytes
-│   ├── network.py               # AsyncNetwork with WAN delay, jitter & crash injection
-│   ├── pbft_node.py             # Authenticated PBFT + ZK/Audit enforcement engine
-│   ├── tx_builder.py            # Off-chain ZK-PAC transaction & envelope builder
-│   └── zk_verifier.py           # Python-to-snarkjs Groth16 prover/verifier bridge
-├── tests/                       # 24 automated pytest checks across all 5 layers
-├── run_demo.py                  # Interactive 3-part end-to-end terminal demonstration
-├── package.json                 # Local Node.js dependencies (snarkjs, circomlib)
-├── requirements.txt             # Python dependencies
-└── LICENSE                      # MIT License
+│   ├── crypto_provider.py        # ECDSA/SHA-256 and SM2/SM3 backends
+│   ├── messages.py               # Block hashing and PBFTMessage serialization
+│   ├── network.py                # Async network simulator with WAN delay and faults
+│   ├── pbft_node.py              # PBFT consensus and ZK/audit verification hooks
+│   ├── tx_builder.py             # Off-chain ZK-PAC transaction builder
+│   └── zk_verifier.py            # Python wrapper for snarkjs prove/verify
+├── tests/
+│   ├── test_pbft.py              # Chained finality, f=1 crash tolerance, 2-fault safety
+│   ├── test_crypto.py            # ECDSA/SM2 finality, forgery rejection, fraud proofs
+│   ├── test_zk_policy.py         # Circuit constraint boundaries and audit_tag binding
+│   ├── test_threshold_audit.py   # Shamir (2, 3) reconstruction, tamper, and ZK linkage
+│   └── test_attacks.py           # End-to-end ZK-PAC + 4 adversarial consensus attacks
+├── pyproject.toml
+├── requirements.txt
+├── package.json
+└── run_demo.py
 ```
 
----
+## Setup and Usage (Windows PowerShell)
 
-## Quick Start (Windows PowerShell)
-
-**Prerequisites:** Python 3.12+, Node.js (LTS), and the `circom` 2.x Windows binary placed at `.venv\Scripts\circom.exe`.
+Requirements: Python 3.12+, Node.js (LTS), and the `circom` 2.x Windows binary placed at `.venv\Scripts\circom.exe`.
 
 ```powershell
-# 1. Clone and enter the repository
-git clone https://github.com/MuhammadMoaz295/zk-pac-sim.git
+git clone [https://github.com/MuhammadMoaz295/zk-pac-sim.git](https://github.com/MuhammadMoaz295/zk-pac-sim.git)
 cd zk-pac-sim
 
-# 2. Create virtual environment and install dependencies
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 npm install
 
-# 3. Compile policy_check.circom & generate local Groth16 keys (one-time)
+# One-time circuit compilation and local Groth16 key setup
 $env:Path = "$PWD\.venv\Scripts;$env:Path"
 powershell -ExecutionPolicy Bypass -File circuits/setup_zk.ps1
 
-# 4. Run the full 24-test security and consensus suite
+# Run full test suite (24 tests)
 .\.venv\Scripts\python.exe -m pytest -v
 
-# 5. Run the interactive 3-part end-to-end demo
+# Run 3-scenario demo (ECDSA finality + audit, attack rejections, SM2/SM3 finality)
 .\.venv\Scripts\python.exe run_demo.py
 
-# 6. Reproduce benchmarks and 300-DPI charts
+# Re-run benchmarks and regenerate figures
 .\.venv\Scripts\python.exe -m benchmarks.run_benchmarks
 .\.venv\Scripts\python.exe -m benchmarks.plot_results
 ```
 
----
+## Evaluation
 
-## Sample End-to-End Demo Output (`run_demo.py`)
+**Test environment**
+- OS / CPU / RAM: Windows 11, `<your CPU>`, `<your RAM>`
+- Runtime: `<your Python version>`, `<your Node.js version>`
+- Network simulation: `base_delay = 20.0 ms`, `jitter = 5.0 ms`
+- Microbenchmarks: warmed up prior to timing (`zk_trials = 5`, `crypto_trials = 50`); scaling measurements are single-run per cluster size (`benchmarks/results.json`).
 
-```text
-====================================================================
-  DEMO 1: ZK-PAC End-to-End Consensus (ECDSA/SHA-256 + Groth16)
-====================================================================
-[Client] Sealed (2,3) audit envelope + Groth16 proof in 887.4 ms
-[Client] Public signals only: commitment=203789451604464345...
-[PBFT]   4/4 replicas finalized block #1 in 666.5 ms
-[PBFT]   Plaintext leaked on ledger?: False (Messages sent: 36)
-[Audit]  1-of-3 Auditor blocked -> Insufficient shares: need at least 2, got 1.
-[Audit]  2-of-3 Quorum (Auditors 1 & 3) decrypted -> {'amount': 250, 'balance': 1000, 'interest_fee': 0, 'receiver': 'Ahsan', 'sender': 'Moaz'}
+### Primitive Latency
 
-====================================================================
-  DEMO 2: Adversarial Defense (Interest Violation + Envelope Swap)
-====================================================================
-[Policy] Non-zero interest_fee=15 blocked -> Policy circuit rejected witness: ERROR:  4 Error in template PolicyCheck_78 line: 40
-[PBFT]   Swapped audit envelope rejected by 4/4 validators (ledger height still 1)
-
-====================================================================
-  DEMO 3: Crypto Agility — Swapping to Chinese SM2/SM3 Standards
-====================================================================
-[SM2/3]  4/4 replicas finalized ZK-PAC block in 988.2 ms (prove=909.4 ms, msgs=36)
-```
-
----
-
-## Experimental Evaluation
-
-All experiments were executed locally under simulated WAN network latency (`base_delay = 20 ms`, `jitter = 5 ms`) with warmed-up microbenchmarks (`zk_trials = 5`, `crypto_trials = 50`). Raw measurements are stored in `benchmarks/results.json`.
-
-### 1. Component Microbenchmarks
-
-| Component | Mean Latency (ms) | Implementation Notes |
+| Operation | Mean ± SD (ms) | Backend |
 |---|---:|---|
-| Groth16 Prove (`policy_check.circom`) | **864.4** | Client-side off-chain proof generation via `snarkjs` |
-| Groth16 Verify (`snarkjs`) | **459.9** | Validator-side BN254 pairing check |
-| Threshold Audit Seal `(2, 3)` | **0.026** | AES-256-GCM + Shamir split over $\mathbb{F}_{2^{521}-1}$ |
-| Threshold Audit Decrypt (2-of-3) | **0.025** | Lagrange interpolation at $x = 0$ + AEAD decrypt |
-| ECDSA Sign / Verify (`SECP256R1`) | **0.079 / 0.186** | Native C/OpenSSL via `cryptography` |
-| SM2 Sign / Verify (`SM2/SM3`) | **4.12 / 8.59** | Pure Python via `snowland-smx` |
+| Groth16 Prove (`policy_check.circom`) | 864.41 ± 29.73 | `snarkjs` CLI (client-side) |
+| Groth16 Verify | 459.88 ± 35.40 | `snarkjs` CLI (per validator) |
+| Audit Envelope Seal `(2, 3)` | 0.026 ± 0.001 | AES-256-GCM + pure-Python Shamir |
+| Audit Envelope Decrypt (2-of-3) | 0.025 ± 0.001 | Lagrange interpolation + AES-256-GCM |
+| ECDSA Sign / Verify (`SECP256R1`) | 0.079 ± 0.002 / 0.186 ± 0.002 | OpenSSL (`cryptography`) |
+| SM2 Sign / Verify (`SM2/SM3`) | 4.120 ± 0.708 / 8.585 ± 4.832 | Pure Python (`snowland-smx`) |
 
-![Per-Transaction ZK, Audit, and Crypto Breakdown](docs/crypto_zk_breakdown.png)
+![ZK, Audit, and Crypto Microbenchmarks](docs/crypto_zk_breakdown.png)
 
-### 2. Cluster Scaling (`n = 4` to `n = 16`)
+### Cluster Scaling (`n = 4` to `n = 16`)
 
 | Nodes ($n$) | Faults ($f$) | Msgs/Block ($n + 2n^2$) | Baseline PBFT (ms) | ZK-PAC ECDSA (ms) | ZK-PAC SM2/SM3 (ms) |
 |---:|---:|---:|---:|---:|---:|
-| 4 | 1 | 36 | 93.6 | 693.5 | 954.6 |
-| 7 | 2 | 105 | 109.0 | 937.9 | 1906.8 |
-| 10 | 3 | 210 | 133.9 | 1266.8 | 2329.2 |
-| 13 | 4 | 351 | 153.2 | 1493.3 | 3186.1 |
-| 16 | 5 | 528 | 134.4 | 1445.5 | 4533.5 |
+| 4 | 1 | 36 | 93.60 | 693.45 | 954.57 |
+| 7 | 2 | 105 | 109.05 | 937.91 | 1906.83 |
+| 10 | 3 | 210 | 133.86 | 1266.80 | 2329.24 |
+| 13 | 4 | 351 | 153.22 | 1493.27 | 3186.06 |
+| 16 | 5 | 528 | 134.36 | 1445.50 | 4533.50 |
 
-![Block Finality Latency and Communication Scaling](docs/latency_scaling.png)
+![Finality Latency and Message Scaling](docs/latency_scaling.png)
 
-### 3. Key Systems Findings & Planned Master's Thesis Extensions
+### Observations
 
-1. **Threshold Auditing Adds Negligible Overhead:** `(2, 3)` Shamir key splitting (`0.026 ms`) and 2-of-3 Lagrange reconstruction (`0.025 ms`) account for less than **0.01%** of Groth16 verification latency (`459.9 ms`).
-2. **Isolating Subprocess & Pure-Python Bottlenecks:** Because all $n$ simulated validators share a single Python event loop, total verified messages scale quadratically as $n + 2n^2$ (`36` at $n = 4$ up to `528` at $n = 16$). At $n = 16$, serial pure-Python SM2 verification (`528 × 8.59 ms ≈ 4.54 s`) dominates finality latency, whereas per-replica verification in a distributed C/Rust deployment drops to single-digit milliseconds.
-3. **Planned Research Extensions:**
-   - Replace CLI `snarkjs` spawning with native Rust/C++ Groth16 **batch verification** to amortize validator pairing costs.
-   - Integrate native C/Rust **SM2/SM3** bindings (e.g., GmSSL / Tongsuo) to eliminate the pure-Python signing overhead.
-   - Upgrade PBFT's $O(n^2)$ view agreement to linear-communication **HotStuff / pipelined BFT** and harden threshold auditing with **Feldman Verifiable Secret Sharing (VSS)** against malicious auditors.
+1. **Threshold auditing cost is negligible**: Sealing (`0.026 ms`) and 2-of-3 recovery (`0.025 ms`) add less than 0.01% of the cost of a single Groth16 verification (`459.88 ms`).
+2. **Single-process simulator contention**: All $n$ validators run inside one `asyncio` event loop. For `ZK-PAC SM2/SM3` at $n = 16$, serializing 528 pure-Python SM2 verifications (`528 × 8.585 ms ≈ 4,533 ms`) accounts for nearly the entire `4533.50 ms` finality time. In a distributed deployment with native C/Rust SM2 bindings, each node would verify only its own incoming messages (~33 per block at $n = 16$).
+3. **Single-run variance**: The minor drop between $n = 13$ and $n = 16$ in `Baseline PBFT` and `ZK-PAC ECDSA` reflects single-run WAN jitter and Windows subprocess scheduling noise across concurrent `snarkjs` verifiers.
 
----
+## Known Limitations
+
+- **No automated view-change protocol**: Primary rotation (`rotate_view()`) is manual; timeout-triggered PBFT view changes and checkpoint garbage collection are not implemented.
+- **Subprocess Groth16 overhead**: Calling `snarkjs` via `subprocess` adds Node.js startup cost to every proof verification. Moving to native Rust/C++ Groth16 batch verification is needed for realistic throughput.
+- **Local trusted setup**: `circuits/setup_zk.ps1` generates a local single-party Powers of Tau for development only.
+- **Honest-dealer assumption in audit split**: Basic Shamir Secret Sharing assumes the client generates consistent shares; malicious-dealer or malicious-auditor resistance requires Verifiable Secret Sharing (e.g., Feldman VSS).
 
 ## License
 
-This project is released under the [MIT License](LICENSE).
+MIT — see [LICENSE](LICENSE).

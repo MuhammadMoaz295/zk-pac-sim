@@ -42,7 +42,6 @@ class PBFTNode:
         self.committed_slots: set[tuple[int, int]] = set()
         self.committed_at: dict[int, float] = {}
 
-        # Day-2 authentication & equivocation tracking
         self.signed_pre_prepares: dict[tuple[int, int], PBFTMessage] = {}
         self.equivocation_evidence: list[tuple[PBFTMessage, PBFTMessage]] = []
         self.rejected_forgeries: int = 0
