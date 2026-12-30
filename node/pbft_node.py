@@ -1,9 +1,13 @@
 import asyncio
 import time
 
+from audit.threshold_audit import ThresholdAuditManager
 from node.crypto_provider import CryptoProvider
 from node.messages import Block, MessageType, PBFTMessage
 from node.network import AsyncNetwork
+from node.tx_builder import envelope_from_tx
+from node.zk_verifier import ZKPolicyVerifier
+
 
 class PBFTNode:
     def __init__(
@@ -11,7 +15,10 @@ class PBFTNode:
         node_id: int,
         total_nodes: int,
         network: AsyncNetwork,
-        crypto: CryptoProvider | None = None) -> None:
+        crypto: CryptoProvider | None = None,
+        zk_verifier: ZKPolicyVerifier | None = None,
+        audit_manager: ThresholdAuditManager | None = None,
+    ) -> None:
         self.node_id = node_id
         self.total_nodes = total_nodes
         self.network = network
@@ -19,7 +26,6 @@ class PBFTNode:
         if self.crypto is not None:
             self.crypto.register_node(node_id)
 
-        # Fault tolerance math: n = 3f + 1, quorum = 2f + 1
         self.f = (total_nodes - 1) // 3
         self.quorum = 2 * self.f + 1
         self.inbox = network.register_node(node_id)
@@ -29,7 +35,6 @@ class PBFTNode:
         self.ledger: list[Block] = []
         self.blocks: dict[str, Block] = {}
 
-        # Protocol tracking tables
         self.pre_prepared: dict[tuple[int, int], str] = {}
         self.prepare_votes: dict[tuple[int, int, str], set[int]] = {}
         self.commit_votes: dict[tuple[int, int, str], set[int]] = {}
@@ -37,10 +42,17 @@ class PBFTNode:
         self.committed_slots: set[tuple[int, int]] = set()
         self.committed_at: dict[int, float] = {}
 
+        # Day-2 authentication & equivocation tracking
         self.signed_pre_prepares: dict[tuple[int, int], PBFTMessage] = {}
         self.equivocation_evidence: list[tuple[PBFTMessage, PBFTMessage]] = []
         self.rejected_forgeries: int = 0
         self.rejected_equivocations: int = 0
+
+        self.zk_verifier = zk_verifier
+        self.audit_manager = audit_manager
+        self.rejected_policy_blocks: int = 0
+        self.seen_commitments: set[str] = set()
+        self.zk_verify_times_ms: list[float] = []
 
     def primary_id(self) -> int:
         return self.view % self.total_nodes
@@ -59,6 +71,56 @@ class PBFTNode:
         return self.crypto.verify(
             msg.sender_id, msg.signing_bytes(), msg.signature
         )
+
+    async def _verify_block_policies(self, block: Block) -> bool:
+        if self.zk_verifier is None and self.audit_manager is None:
+            return True
+        if not block.transactions:
+            return False
+
+        batch_commitments: set[str] = set()
+        for tx in block.transactions:
+            if not isinstance(tx, dict):
+                return False
+            if not {"zk_proof", "public_signals", "audit_envelope"}.issubset(
+                tx.keys()
+            ):
+                return False
+
+            pub_signals = tx["public_signals"]
+            if not isinstance(pub_signals, list) or len(pub_signals) < 2:
+                return False
+
+            commitment = str(pub_signals[0])
+            if (
+                commitment in self.seen_commitments
+                or commitment in batch_commitments
+            ):
+                return False
+
+            try:
+                envelope = envelope_from_tx(tx)
+            except (KeyError, TypeError, ValueError):
+                return False
+
+            if self.audit_manager is not None:
+                if not self.audit_manager.verify_envelope_binding(envelope):
+                    return False
+
+            if self.zk_verifier is not None:
+                ok, verify_ms = await asyncio.to_thread(
+                    self.zk_verifier.verify,
+                    tx["zk_proof"],
+                    pub_signals,
+                    envelope.audit_tag,
+                )
+                self.zk_verify_times_ms.append(verify_ms)
+                if not ok:
+                    return False
+
+            batch_commitments.add(commitment)
+
+        return True
 
     async def propose(self, transactions: list[dict]) -> Block | None:
         if self.node_id != self.primary_id():
@@ -97,8 +159,8 @@ class PBFTNode:
         txs_a: list[dict],
         txs_b: list[dict],
         group_a: list[int],
-        group_b: list[int],) -> tuple[Block, Block]:
-        # Simulates a Byzantine primary signing two conflicting blocks for one slot
+        group_b: list[int],
+    ) -> tuple[Block, Block]:
         previous_hash = self.ledger[-1].digest() if self.ledger else "0" * 64
         seq = self.next_seq
         self.next_seq += 1
@@ -162,6 +224,14 @@ class PBFTNode:
                     f"[Node {self.node_id}] EQUIVOCATION DETECTED "
                     f"view={msg.view} seq={msg.seq} primary={msg.sender_id}"
                 )
+            return
+
+        if not await self._verify_block_policies(msg.payload):
+            self.rejected_policy_blocks += 1
+            print(
+                f"[Node {self.node_id}] REJECTED POLICY BLOCK "
+                f"view={msg.view} seq={msg.seq}"
+            )
             return
 
         self.pre_prepared[slot] = msg.digest
@@ -237,6 +307,12 @@ class PBFTNode:
         self.committed_slots.add(slot)
         block = self.blocks[digest]
         self.ledger.append(block)
+        for tx in block.transactions:
+            if isinstance(tx, dict) and isinstance(
+                tx.get("public_signals"), list
+            ):
+                if tx["public_signals"]:
+                    self.seen_commitments.add(str(tx["public_signals"][0]))
         self.committed_at[seq] = time.perf_counter()
         print(
             f"[Node {self.node_id}] COMMITTED seq={seq} "
@@ -261,13 +337,13 @@ class PBFTNode:
             await asyncio.sleep(0.01)
         return False
 
+
 if __name__ == "__main__":
     async def main() -> None:
         net = AsyncNetwork(base_delay_ms=20.0, jitter_ms=5.0)
         nodes = [PBFTNode(node_id=i, total_nodes=4, network=net) for i in range(4)]
         tasks = [asyncio.create_task(node.run()) for node in nodes]
 
-        # Test 1: Normal 4-node finality
         t0 = time.perf_counter()
         await nodes[0].propose([{"from": "Moaz", "to": "Ahsan", "amount": 10}])
         res_1 = await asyncio.gather(
@@ -279,7 +355,6 @@ if __name__ == "__main__":
         print(f"All digests identical?: {len(digests_1) == 1}")
         print(f"Messages sent (Block 1): {net.messages_sent}\n")
 
-        # Test 2: Crash tolerance (f = 1 -> Node 3 goes offline)
         net.offline_nodes.add(3)
         await nodes[0].propose([{"from": "Ahsan", "to": "Moaz", "amount": 5}])
         res_2 = await asyncio.gather(
@@ -293,7 +368,6 @@ if __name__ == "__main__":
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
 
-        # Test 3: Authenticated SM2/SM3 consensus
         sm2_net = AsyncNetwork(base_delay_ms=10.0, jitter_ms=2.0)
         cp = CryptoProvider("sm2_sm3")
         sm2_nodes = [
