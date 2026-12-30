@@ -1,5 +1,9 @@
 # zk-pac-sim
 
+![Python](https://img.shields.io/badge/Python-3.12%2B-blue)
+![Crypto](https://img.shields.io/badge/Crypto-ECDSA%2FSHA--256%20%7C%20SM2%2FSM3-B5651D)
+![License](https://img.shields.io/badge/License-MIT-lightgrey)
+
 `zk-pac-sim` is a local Python and Circom 2 simulator for **Zero-Knowledge Policy-Auditable Consensus (ZK-PAC)**. It integrates Groth16 transaction compliance proofs, pluggable cryptographic suites (`ECDSA/SHA-256` and Chinese `SM2/SM3`), and `(2, 3)` Shamir threshold audit envelopes into an asynchronous PBFT consensus engine.
 
 The prototype tests whether deterministic transaction policies (balance sufficiency, positive transfer amount, and zero interest fee) can be enforced at the consensus layer without exposing transaction metadata on-chain and without giving any single auditor unilateral decryption power.
