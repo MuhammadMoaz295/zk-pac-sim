@@ -56,7 +56,7 @@ zk-pac-sim/
 Requirements: Python 3.12+, Node.js (LTS), and the `circom` 2.x Windows binary placed at `.venv\Scripts\circom.exe`.
 
 ```powershell
-git clone [https://github.com/MuhammadMoaz295/zk-pac-sim.git](https://github.com/MuhammadMoaz295/zk-pac-sim.git)
+git clone https://github.com/MuhammadMoaz295/zk-pac-sim.git
 cd zk-pac-sim
 
 python -m venv .venv
@@ -81,8 +81,8 @@ powershell -ExecutionPolicy Bypass -File circuits/setup_zk.ps1
 ## Evaluation
 
 **Test environment**
-- OS / CPU / RAM: Windows 11, `<your CPU>`, `<your RAM>`
-- Runtime: `<your Python version>`, `<your Node.js version>`
+- OS / CPU / RAM: Windows 10, `AMD Ryzen 5 PRO 4650U with Radeon Graphics`, `31 GB`
+- Runtime: `Python 3.15.3`, `Node.js v26.15.1`
 - Network simulation: `base_delay = 20.0 ms`, `jitter = 5.0 ms`
 - Microbenchmarks: warmed up prior to timing (`zk_trials = 5`, `crypto_trials = 50`); scaling measurements are single-run per cluster size (`benchmarks/results.json`).
 
