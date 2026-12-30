@@ -78,7 +78,7 @@ zk-pac-sim/
 
 ```powershell
 # 1. Clone and enter the repository
-git clone [https://github.com/](https://github.com/)MuhammadMoaz295/zk-pac-sim.git
+git clone https://github.com/MuhammadMoaz295/zk-pac-sim.git
 cd zk-pac-sim
 
 # 2. Create virtual environment and install dependencies
