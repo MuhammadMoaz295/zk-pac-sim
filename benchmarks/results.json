@@ -1,0 +1,165 @@
+{
+  "network_config": {
+    "base_delay_ms": 20.0,
+    "jitter_ms": 5.0
+  },
+  "cluster_sizes": [
+    4,
+    7,
+    10,
+    13,
+    16
+  ],
+  "components": {
+    "zk_prove_mean_ms": 1180.65,
+    "zk_prove_std_ms": 734.24,
+    "zk_verify_mean_ms": 478.34,
+    "zk_verify_std_ms": 42.75,
+    "audit_seal_mean_ms": 0.65,
+    "audit_seal_std_ms": 2.686,
+    "audit_decrypt_mean_ms": 0.052,
+    "audit_decrypt_std_ms": 0.027,
+    "crypto_suites": {
+      "ecdsa_sha256": {
+        "sign_mean_ms": 0.637,
+        "sign_std_ms": 2.63,
+        "verify_mean_ms": 0.116,
+        "verify_std_ms": 0.016
+      },
+      "sm2_sm3": {
+        "sign_mean_ms": 4.499,
+        "sign_std_ms": 1.158,
+        "verify_mean_ms": 8.516,
+        "verify_std_ms": 1.756
+      }
+    }
+  },
+  "scaling": {
+    "baseline_ecdsa": [
+      {
+        "finality_ms": 97.51,
+        "prove_ms": 0.0,
+        "avg_verify_ms": 0.0,
+        "messages_sent": 36,
+        "n": 4,
+        "f": 1
+      },
+      {
+        "finality_ms": 104.19,
+        "prove_ms": 0.0,
+        "avg_verify_ms": 0.0,
+        "messages_sent": 105,
+        "n": 7,
+        "f": 2
+      },
+      {
+        "finality_ms": 146.24,
+        "prove_ms": 0.0,
+        "avg_verify_ms": 0.0,
+        "messages_sent": 210,
+        "n": 10,
+        "f": 3
+      },
+      {
+        "finality_ms": 159.36,
+        "prove_ms": 0.0,
+        "avg_verify_ms": 0.0,
+        "messages_sent": 351,
+        "n": 13,
+        "f": 4
+      },
+      {
+        "finality_ms": 166.27,
+        "prove_ms": 0.0,
+        "avg_verify_ms": 0.0,
+        "messages_sent": 528,
+        "n": 16,
+        "f": 5
+      }
+    ],
+    "zkpac_ecdsa": [
+      {
+        "finality_ms": 793.06,
+        "prove_ms": 927.71,
+        "avg_verify_ms": 627.77,
+        "messages_sent": 36,
+        "n": 4,
+        "f": 1
+      },
+      {
+        "finality_ms": 1005.23,
+        "prove_ms": 981.45,
+        "avg_verify_ms": 892.82,
+        "messages_sent": 105,
+        "n": 7,
+        "f": 2
+      },
+      {
+        "finality_ms": 1238.33,
+        "prove_ms": 847.73,
+        "avg_verify_ms": 1095.19,
+        "messages_sent": 210,
+        "n": 10,
+        "f": 3
+      },
+      {
+        "finality_ms": 1227.2,
+        "prove_ms": 605.72,
+        "avg_verify_ms": 1040.52,
+        "messages_sent": 351,
+        "n": 13,
+        "f": 4
+      },
+      {
+        "finality_ms": 1544.05,
+        "prove_ms": 730.2,
+        "avg_verify_ms": 1318.68,
+        "messages_sent": 528,
+        "n": 16,
+        "f": 5
+      }
+    ],
+    "zkpac_sm2": [
+      {
+        "finality_ms": 1077.24,
+        "prove_ms": 930.99,
+        "avg_verify_ms": 660.4,
+        "messages_sent": 36,
+        "n": 4,
+        "f": 1
+      },
+      {
+        "finality_ms": 1864.92,
+        "prove_ms": 953.62,
+        "avg_verify_ms": 817.21,
+        "messages_sent": 105,
+        "n": 7,
+        "f": 2
+      },
+      {
+        "finality_ms": 2170.22,
+        "prove_ms": 736.62,
+        "avg_verify_ms": 851.1,
+        "messages_sent": 210,
+        "n": 10,
+        "f": 3
+      },
+      {
+        "finality_ms": 2940.52,
+        "prove_ms": 628.83,
+        "avg_verify_ms": 1095.19,
+        "messages_sent": 351,
+        "n": 13,
+        "f": 4
+      },
+      {
+        "finality_ms": 4259.66,
+        "prove_ms": 793.94,
+        "avg_verify_ms": 1300.66,
+        "messages_sent": 528,
+        "n": 16,
+        "f": 5
+      }
+    ]
+  }
+}
