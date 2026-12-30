@@ -23,6 +23,7 @@ async def benchmark_consensus_once(
     base_delay_ms: float = 20.0,
     jitter_ms: float = 5.0,
 ) -> dict:
+    # Client generates proof + audit envelope off-chain before proposing
     if enable_zk:
         tx, _, prove_ms = build_zk_pac_tx(
             sender="Moaz",
@@ -65,6 +66,7 @@ async def benchmark_consensus_once(
         )
         assert all(committed), f"Timeout at n={total_nodes} ({suite})"
 
+        # Use exact commit timestamps to avoid wait_for_commit polling jitter
         finality_ms = (
             max(node.committed_at[block.height] for node in nodes) - t0
         ) * 1000.0
@@ -91,7 +93,7 @@ def benchmark_components(
     zk: ZKPolicyVerifier,
     audit_mgr: ThresholdAuditManager,
     zk_trials: int = 5,
-    crypto_trials: int = 20,
+    crypto_trials: int = 50,
 ) -> dict:
     record = {
         "sender": "Moaz",
@@ -100,6 +102,10 @@ def benchmark_components(
         "amount": 250,
         "interest_fee": 0,
     }
+
+    # 1. Warm up Node/snarkjs, then benchmark Groth16 prove & verify
+    w_proof, w_pub, _ = zk.prove(1000, 250, 0, 12345, 54321)
+    assert zk.verify(w_proof, w_pub, expected_audit_tag=54321)[0] is True
 
     prove_times: list[float] = []
     verify_times: list[float] = []
@@ -116,6 +122,11 @@ def benchmark_components(
         prove_times.append(p_ms)
         verify_times.append(v_ms)
 
+    # 2. Warm up AES-GCM / OS RNG, then benchmark (2, 3) Shamir audit envelope
+    for _ in range(5):
+        w_env, w_shares = audit_mgr.create_envelope(record)
+        assert audit_mgr.decrypt_envelope(w_env, [w_shares[1], w_shares[2]]) == record
+
     seal_times: list[float] = []
     decrypt_times: list[float] = []
     for _ in range(crypto_trials):
@@ -128,11 +139,17 @@ def benchmark_components(
         decrypt_times.append((time.perf_counter() - t1) * 1000.0)
         assert recovered == record
 
+    # 3. Warm up OpenSSL / SM2, then benchmark sign & verify
     sample = b"zk-pac-sim:benchmark:view=0:seq=1:digest=" + b"a" * 64
     suite_stats: dict[str, dict[str, float]] = {}
     for suite in ("ecdsa_sha256", "sm2_sm3"):
         cp = CryptoProvider(suite=suite)
         cp.register_node(0)
+
+        for _ in range(5):
+            w_sig = cp.sign(0, sample)
+            assert cp.verify(0, sample, w_sig) is True
+
         sign_times: list[float] = []
         ver_times: list[float] = []
         for _ in range(crypto_trials):
